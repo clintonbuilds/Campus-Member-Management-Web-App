@@ -1,0 +1,1262 @@
+rules_version = '2';
+
+// =============================================================================
+// Assumed Data Model
+// =============================================================================
+//
+// This security rules file assumes the following Cloud Firestore data structures
+// for the APOCASA Campus Fellowship portal running on Firebase Spark Plan
+// (client-side Firebase Auth + Cloud Firestore, no Cloud Functions / Custom Claims):
+//
+// 1. Collection: halls
+//    Document ID: '1' through '8'
+//    Fields:
+//      - hallNumber: int (required, 1..8, immutable) - Hall number matching doc ID
+//      - name: string (required, 1..100 chars) - Public display name of the hall
+//      - description: string (required, 0..300 chars) - Non-PII hall description
+//      - genderCategory: string (optional, 'female' | 'male') - Hall gender category
+//      - isActive: bool (required) - Whether the hall is active
+//      - updatedAt: timestamp (optional) - Last update timestamp
+//
+// 2. Collection: staffUsers
+//    Document ID: {uid} (Firebase Auth UID; Super Admin manages; staff users can self-update fullName and updatedAt)
+//    Fields:
+//      - uid: string (required, == document ID, immutable)
+//      - fullName: string (required, 1..120 chars)
+//      - email: string (required, valid email <= 150 chars)
+//      - role: string (required, 'super_admin' | 'secretary' | 'hall_executive' | 'financial_secretary' | 'organizing_team')
+//      - hallId: int | null (required, 1..8 when hall_executive, else null)
+//      - isActive: bool (required)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (optional)
+//
+// 3. Collection: staffInvites
+//    Document ID: {inviteEmail} (lowercase email address)
+//    Fields:
+//      - email: string (required, valid email <= 150 chars, == document ID)
+//      - fullName: string (required, 1..120 chars)
+//      - role: string (required, 'super_admin' | 'secretary' | 'hall_executive' | 'financial_secretary' | 'organizing_team')
+//      - hallId: int | null (required, 1..8 when hall_executive, else null)
+//      - isActive: bool (required)
+//      - createdByUid: string (required, 1..128 chars)
+//      - createdAt: timestamp (required)
+//      - updatedAt: timestamp (optional)
+//
+// 4. Collection: members
+//    Document ID: Auto-generated ID (authenticated self-registration creates member document with joinedVia == 'self_register' and status == 'active'; authenticated members can self-edit their own profile fields)
+//    Fields:
+//      - fullName: string (required, 2..120 chars)
+//      - phone: string (required, 6..25 chars)
+//      - email: string (required, '' or valid email <= 150 chars)
+//      - academicLevel: int (required, 100 | 200 | 300 | 400)
+//      - hallId: int (required, 1..8; immutable for hall_executive)
+//      - hallName: string (required, 1..100 chars)
+//      - membershipId: string (optional, 6..40 chars, immutable once set)
+//      - roomNumber: string (optional, 0..50 chars)
+//      - gender: string (optional, '' | 'male' | 'female')
+//      - programOfStudy: string (optional, 0..120 chars)
+//      - dateOfBirth: string (optional, '' or 'YYYY-MM-DD')
+//      - birthMonth: int | null (optional, 1..12 when non-null)
+//      - birthDay: int | null (optional, 1..31 when non-null)
+//      - status: string (required, 'active' | 'inactive')
+//      - joinedVia: string (required, 'admin' | 'self_register' | 'first_timer_conversion', immutable; 'self_register' on self-registration)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (optional)
+//
+// 5. Collection: memberIndex (privacy-safe single-doc get lookup for QR check-in & duplicate phone check, NO list; created/updated by active staff or authenticated members for their own memberId; deleted by staff or own member)
+//    Document ID: {lookupKey}
+//    Fields:
+//      - memberId: string (required, 1..128 chars)
+//      - membershipId: string (optional, 6..40 chars)
+//      - fullName: string (required, 1..120 chars)
+//      - email: string (optional, valid email <= 150 chars)
+//      - hallId: int (required, 1..8)
+//      - hallName: string (required, 1..100 chars)
+//      - academicLevel: int (required, 100 | 200 | 300 | 400)
+//      - status: string (required, 'active' | 'inactive'; 'active' on create)
+//      - updatedAt: timestamp (optional)
+//
+// 6. Collection: alumni (read by staff [hall_executive scoped]; create/update by super_admin & secretary; delete by super_admin only for reverse level progression)
+//    Document ID: {alumniId} (previous memberId)
+//    Fields:
+//      - fullName: string (required, 2..120 chars)
+//      - phone: string (required, 6..25 chars)
+//      - email: string (required, '' or valid email <= 150 chars)
+//      - lastAcademicLevel: int (required, == 400)
+//      - hallId: int (required, 1..8)
+//      - hallName: string (required, 1..100 chars)
+//      - programOfStudy: string (optional, 0..120 chars)
+//      - dateOfBirth: string (optional, '' or 'YYYY-MM-DD')
+//      - graduationYear: int (required, 2000..2100)
+//      - graduatedAt: timestamp (required)
+//      - promotedByUid: string (optional, 1..128 chars)
+//      - updatedAt: timestamp (optional)
+//
+// 7. Collection: firstTimers
+//    Document ID: Auto-generated ID
+//    Fields:
+//      - fullName: string (required, 2..120 chars)
+//      - phone: string (required, 6..25 chars)
+//      - email: string (optional, '' or valid email <= 150 chars)
+//      - academicLevel: int (required, 100 | 200 | 300 | 400)
+//      - hallId: int (required, 1..8; immutable for hall_executive)
+//      - hallName: string (required, 1..100 chars)
+//      - roomNumber: string (optional, 0..50 chars)
+//      - dateOfBirth: string (optional, '' or 'YYYY-MM-DD')
+//      - howHeard: string (optional, 0..120 chars)
+//      - prayerRequest: string (optional, 0..1000 chars)
+//      - followUpStatus: string (required, 'new' | 'contacted' | 'integrated'; 'new' on create)
+//      - assignedHallId: int (required, 1..8; == hallId on create; immutable for hall_executive)
+//      - welcomeSmsSent: bool (required; false on create, immutable after create)
+//      - welcomeSmsStatus: string (required, 'pending' | 'sent' | 'failed' | 'disabled'; 'pending' on create, immutable after create)
+//      - convertedMemberId: string | null (optional; null on create, 1..128 chars when converted)
+//      - visitDate: timestamp (required, immutable)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (optional)
+//
+// 8. Collection: events
+//    Document ID: Auto-generated ID
+//    Fields:
+//      - title: string (required, 1..150 chars)
+//      - eventType: string (required, 'sunday_service' | 'bible_study' | 'prayer_meeting' | 'special_program')
+//      - venue: string (required, 1..150 chars)
+//      - description: string (optional, 0..500 chars)
+//      - semester: string (required, 1..100 chars)
+//      - eventDate: timestamp (required)
+//      - qrToken: string (required, 8..64 chars, immutable)
+//      - status: string (required, 'active' | 'closed'; 'active' on staff create)
+//      - attendanceCount: int (required, 0..100000; 0 on create)
+//      - createdByUid: string (required, == request.auth.uid on staff create, immutable)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (optional)
+//
+// 9. Subcollection: events/{eventId}/attendance
+//    Document ID: {memberId}
+//    Fields:
+//      - eventId: string (required, == parent eventId)
+//      - memberId: string (required, == document ID)
+//      - memberName: string (required, 1..120 chars)
+//      - memberPhone: string (required, 6..25 chars)
+//      - hallId: int (required, 1..8)
+//      - academicLevel: int (required, 100 | 200 | 300 | 400)
+//      - method: string (required, 'qr_scan' | 'manual' | 'offline_sync')
+//      - status: string (required, 'present' | 'late')
+//      - confirmationStatus: string (optional, 'pending' | 'confirmed'; 'pending' on qr_scan create)
+//      - confirmedByUid: string | null (optional, 1..128 chars if string; null on qr_scan create, == request.auth.uid on confirm update)
+//      - confirmedAt: timestamp | null (optional; null on qr_scan create, timestamp on confirm update)
+//      - checkedInAt: timestamp (required)
+//      - syncedAt: timestamp (optional)
+//      - clientMutationId: string | null (optional, 1..128 chars if string)
+//      - recordedByUid: string (required, 1..128 chars, == request.auth.uid on create, immutable)
+//
+// 10. Collection: eventsPublic
+//     Document ID: {eventId} (mirrors non-PII public fields of events/{eventId})
+//     Fields:
+//       - title: string (required, 1..150 chars)
+//       - eventType: string (required, 'sunday_service' | 'bible_study' | 'prayer_meeting' | 'special_program')
+//       - venue: string (required, 1..150 chars)
+//       - eventDate: timestamp (required)
+//       - status: string (required, 'active' | 'closed')
+//
+// 11. Collection: financeTransactions
+//     Document ID: Auto-generated ID
+//     Fields:
+//       - type: string (optional, 'income' | 'expense')
+//       - category: string (required, 'General Offering' | 'Tithes' | 'Welfare Dues' | 'Pledges' | 'Special Donation' | 'Other Income' | 'Honorarium / Guest Speaker' | 'Logistics & Transportation' | 'Refreshments & Food' | 'Welfare Support / Benevolence' | 'Sound & Media Equipment' | 'Hall Rental & Venues' | 'Stationery & Printing' | 'Other Expense' | 'Expenses')
+//       - amount: number (required, > 0 && <= 10000000)
+//       - currency: string (required, 1..10 chars)
+//       - semester: string (required, 1..100 chars)
+//       - transactionDate: timestamp (required)
+//       - paymentMethod: string (required, 'Cash' | 'Mobile Money' | 'Bank Transfer' | 'Card')
+//       - referenceNumber: string (optional, 0..100 chars)
+//       - memberId: string | null (optional, 1..128 chars if string)
+//       - memberName: string (optional, 0..120 chars)
+//       - hallId: int | null (optional, 1..8 if int)
+//       - eventId: string | null (optional, 1..128 chars if string)
+//       - pledgeId: string | null (optional, 1..128 chars if string)
+//       - notes: string (optional, 0..500 chars)
+//       - recordedByUid: string (required, == request.auth.uid on create, immutable)
+//       - recordedByName: string (required, 1..120 chars)
+//       - createdAt: timestamp (required, immutable)
+//       - updatedAt: timestamp (optional)
+//
+// 12. Collection: pledges
+//     Document ID: Auto-generated ID
+//     Fields:
+//       - pledgerName: string (required, 1..120 chars)
+//       - pledgerPhone: string (optional, 0..25 chars)
+//       - memberId: string | null (optional, 1..128 chars if string)
+//       - semester: string (required, 1..100 chars)
+//       - amountPledged: number (required, > 0 && <= 10000000)
+//       - amountPaid: number (required, >= 0 && <= 10000000; 0 on create)
+//       - status: string (required, 'pending' | 'partial' | 'fulfilled'; 'pending' on create)
+//       - dueDate: string (optional, '' or 'YYYY-MM-DD')
+//       - notes: string (optional, 0..500 chars)
+//       - createdByUid: string (required, == request.auth.uid on create, immutable)
+//       - createdAt: timestamp (required, immutable)
+//       - updatedAt: timestamp (optional)
+//
+// 13. Collections: smsCampaigns & smsLogs
+//     Read & create by super_admin & secretary; update & delete denied.
+//
+// 14. Collection: systemCounters (sequential counters like membershipId generator; authenticated read & increment)
+//
+// 15. Collection: settings
+//     - settings/bootstrap: public get (existence check), one-time create by verified user when missing
+//     - settings/general: read by authenticated users; create/update by super_admin or during bootstrap
+//       Fields: fellowshipName (string, 1..150), shortName (string, 1..30), currency (string, 1..10),
+//               currentSemester (string, 1..100), autoPromoteEnabled (optional bool),
+//               autoPromoteMonth (optional int, 1..12), autoPromoteDay (optional int, 1..31),
+//               lastAutoPromotedYear (optional int 2000..2100 | null), updatedAt (optional timestamp)
+//     - settings/smsConfig: read by super_admin; create/update by super_admin or during bootstrap
+//     - settings/smsSecrets: completely locked (read, write denied)
+//
+// 16. Collections: promotionLogs & auditLogs
+//     Read & create by super_admin & secretary; update & delete denied.
+//
+// 17. Collection: devotions
+//     Document ID: Auto-generated ID (or starter seed ID)
+//     Fields:
+//       - title: string (required, 1..200 chars) - Devotion or motivation title
+//       - type: string (required, 'devotion' | 'motivation') - Post category
+//       - scripture: string (optional, 0..200 chars) - Scripture reference
+//       - scriptureQuote: string (optional, 0..2000 chars) - Quoted scripture verse text
+//       - content: string (required, 1..5000 chars) - Body text
+//       - prayerPoint: string (optional, 0..1000 chars) - Closing prayer point
+//       - author: string (required, 1..120 chars) - Author display name
+//       - publishDate: string (optional, '' or 'YYYY-MM-DD') - Optional date pin override
+//       - status: string (required, 'draft' | 'published') - Published readable publicly; drafts restricted to super_admin & organizer
+//       - createdAt: timestamp (required, immutable)
+//       - updatedAt: timestamp (optional)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Default Deny
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Helper Functions — Authentication & Firestore-Backed RBAC (Spark Plan)
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isAuthenticated() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    function emailLower() {
+      return ('email' in request.auth.token && request.auth.token.email is string)
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function bootstrapNotDone() {
+      return !exists(/databases/$(database)/documents/settings/bootstrap);
+    }
+
+    function staffDoc() {
+      return get(/databases/$(database)/documents/staffUsers/$(request.auth.uid)).data;
+    }
+
+    // Active staff have an active staffUsers/{uid} document provisioned by Super Admin
+    // (or claimed via verified bootstrap/invite), so email_verified is not required here.
+    function isActiveStaff() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/staffUsers/$(request.auth.uid)) &&
+        staffDoc().isActive == true;
+    }
+
+    function hasRole(role) {
+      return isActiveStaff() && staffDoc().role == role;
+    }
+
+    function isSuperAdmin() {
+      return hasRole('super_admin') ||
+        (isAuthenticated() &&
+         'superAdmin' in request.auth.token &&
+         request.auth.token.superAdmin == true);
+    }
+
+    function isSecretary() {
+      return hasRole('secretary');
+    }
+
+    function isOrganizingTeam() {
+      return hasRole('organizing_team');
+    }
+
+    function isOrganizer() {
+      return isOrganizingTeam() ||
+        (isAuthenticated() &&
+         'organizer' in request.auth.token &&
+         request.auth.token.organizer == true);
+    }
+
+    function isFinancialSecretary() {
+      return hasRole('financial_secretary');
+    }
+
+    function isHallExecutive() {
+      return hasRole('hall_executive') &&
+        'hallId' in staffDoc() &&
+        staffDoc().hallId is int &&
+        staffDoc().hallId >= 1 &&
+        staffDoc().hallId <= 8;
+    }
+
+    function myHallId() {
+      return staffDoc().hallId;
+    }
+
+    // =========================================================================
+    // Helper Functions — Generic Validation
+    // =========================================================================
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    function isValidNullableId(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidString(data[field], 1, maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidOptionalOrEmptyEmail(email) {
+      return email is string &&
+        (email == '' || (email.size() <= 150 && isValidEmail(email)));
+    }
+
+    function isValidDateOnlyString(dateStr) {
+      return dateStr is string &&
+        (dateStr == '' ||
+         (dateStr.size() == 10 &&
+          dateStr.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$')));
+    }
+
+    function isValidHallNumber(hallId) {
+      return hallId is int && hallId >= 1 && hallId <= 8;
+    }
+
+    function isValidAcademicLevel(level) {
+      return level is int && level in [100, 200, 300, 400];
+    }
+
+    function isPositiveNumber(val, maxVal) {
+      return val is number && val > 0 && val <= maxVal;
+    }
+
+    function isNonNegativeNumber(val, maxVal) {
+      return val is number && val >= 0 && val <= maxVal;
+    }
+
+    function isValidNonNegativeInt(val, maxVal) {
+      return val is int && val >= 0 && val <= maxVal;
+    }
+
+    // =========================================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // =========================================================================
+
+    function isValidHall(data, hallId) {
+      return hallId in ['1', '2', '3', '4', '5', '6', '7', '8'] &&
+        hasOnlyAllowedFields([
+          'hallNumber', 'name', 'description', 'genderCategory', 'isActive', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['hallNumber', 'name', 'description', 'isActive']) &&
+        isValidHallNumber(data.hallNumber) &&
+        string(data.hallNumber) == hallId &&
+        isValidString(data.name, 1, 100) &&
+        isValidString(data.description, 0, 300) &&
+        (!('genderCategory' in data) || data.genderCategory in ['female', 'male']) &&
+        data.isActive is bool &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidStaffUser(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid', 'fullName', 'email', 'role', 'hallId', 'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'uid', 'fullName', 'email', 'role', 'hallId', 'isActive', 'createdAt'
+        ]) &&
+        isValidString(data.uid, 1, 128) &&
+        data.uid == uid &&
+        isValidString(data.fullName, 1, 120) &&
+        isValidEmail(data.email) &&
+        data.email.size() <= 150 &&
+        data.role in ['super_admin', 'secretary', 'hall_executive', 'financial_secretary', 'organizing_team'] &&
+        ((data.role == 'hall_executive' && isValidHallNumber(data.hallId)) ||
+         (data.role != 'hall_executive' && data.hallId == null)) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidStaffInvite(data, inviteEmail) {
+      return hasOnlyAllowedFields([
+          'email', 'fullName', 'role', 'hallId', 'isActive',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'email', 'fullName', 'role', 'hallId', 'isActive',
+          'createdByUid', 'createdAt'
+        ]) &&
+        isValidEmail(data.email) &&
+        data.email.size() <= 150 &&
+        data.email == inviteEmail &&
+        isValidString(data.fullName, 1, 120) &&
+        data.role in ['super_admin', 'secretary', 'hall_executive', 'financial_secretary', 'organizing_team'] &&
+        ((data.role == 'hall_executive' && isValidHallNumber(data.hallId)) ||
+         (data.role != 'hall_executive' && data.hallId == null)) &&
+        data.isActive is bool &&
+        isValidString(data.createdByUid, 1, 128) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidMember(data) {
+      return hasOnlyAllowedFields([
+          'fullName', 'phone', 'email', 'academicLevel', 'hallId', 'hallName', 'membershipId',
+          'roomNumber', 'gender', 'programOfStudy', 'dateOfBirth',
+          'birthMonth', 'birthDay', 'status', 'joinedVia', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'fullName', 'phone', 'email', 'academicLevel', 'hallId', 'hallName',
+          'status', 'joinedVia', 'createdAt'
+        ]) &&
+        isValidString(data.fullName, 2, 120) &&
+        isValidString(data.phone, 6, 25) &&
+        isValidOptionalOrEmptyEmail(data.email) &&
+        isValidAcademicLevel(data.academicLevel) &&
+        isValidHallNumber(data.hallId) &&
+        isValidString(data.hallName, 1, 100) &&
+        (!('membershipId' in data) || isValidString(data.membershipId, 6, 40)) &&
+        isValidOptionalString(data, 'roomNumber', 0, 50) &&
+        (!('gender' in data) || data.gender in ['', 'male', 'female']) &&
+        isValidOptionalString(data, 'programOfStudy', 0, 120) &&
+        (!('dateOfBirth' in data) || isValidDateOnlyString(data.dateOfBirth)) &&
+        (!('birthMonth' in data) || data.birthMonth == null ||
+          (data.birthMonth is int && data.birthMonth >= 1 && data.birthMonth <= 12)) &&
+        (!('birthDay' in data) || data.birthDay == null ||
+          (data.birthDay is int && data.birthDay >= 1 && data.birthDay <= 31)) &&
+        data.status in ['active', 'inactive'] &&
+        data.joinedVia in ['admin', 'self_register', 'first_timer_conversion'] &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidMemberIndex(data) {
+      return hasOnlyAllowedFields([
+          'memberId', 'membershipId', 'fullName', 'email', 'hallId', 'hallName', 'academicLevel', 'status', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'memberId', 'fullName', 'hallId', 'hallName', 'academicLevel', 'status'
+        ]) &&
+        isValidString(data.memberId, 1, 128) &&
+        (!('membershipId' in data) || isValidString(data.membershipId, 6, 40)) &&
+        isValidString(data.fullName, 1, 120) &&
+        (!('email' in data) || (isValidEmail(data.email) && data.email.size() <= 150)) &&
+        isValidHallNumber(data.hallId) &&
+        isValidString(data.hallName, 1, 100) &&
+        isValidAcademicLevel(data.academicLevel) &&
+        data.status in ['active', 'inactive'] &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidAlumni(data) {
+      return hasOnlyAllowedFields([
+          'fullName', 'phone', 'email', 'lastAcademicLevel', 'hallId', 'hallName',
+          'programOfStudy', 'dateOfBirth', 'graduationYear', 'graduatedAt',
+          'promotedByUid', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'fullName', 'phone', 'email', 'lastAcademicLevel', 'hallId', 'hallName',
+          'graduationYear', 'graduatedAt'
+        ]) &&
+        isValidString(data.fullName, 2, 120) &&
+        isValidString(data.phone, 6, 25) &&
+        isValidOptionalOrEmptyEmail(data.email) &&
+        data.lastAcademicLevel is int &&
+        data.lastAcademicLevel == 400 &&
+        isValidHallNumber(data.hallId) &&
+        isValidString(data.hallName, 1, 100) &&
+        isValidOptionalString(data, 'programOfStudy', 0, 120) &&
+        (!('dateOfBirth' in data) || isValidDateOnlyString(data.dateOfBirth)) &&
+        data.graduationYear is int &&
+        data.graduationYear >= 2000 &&
+        data.graduationYear <= 2100 &&
+        data.graduatedAt is timestamp &&
+        isValidOptionalString(data, 'promotedByUid', 1, 128) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidFirstTimer(data) {
+      return hasOnlyAllowedFields([
+          'fullName', 'phone', 'email', 'academicLevel', 'hallId', 'hallName',
+          'roomNumber', 'dateOfBirth', 'howHeard', 'prayerRequest',
+          'followUpStatus', 'assignedHallId', 'welcomeSmsSent', 'welcomeSmsStatus',
+          'convertedMemberId', 'visitDate', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'fullName', 'phone', 'academicLevel', 'hallId', 'hallName',
+          'followUpStatus', 'assignedHallId', 'welcomeSmsSent', 'welcomeSmsStatus',
+          'visitDate', 'createdAt'
+        ]) &&
+        isValidString(data.fullName, 2, 120) &&
+        isValidString(data.phone, 6, 25) &&
+        (!('email' in data) || isValidOptionalOrEmptyEmail(data.email)) &&
+        isValidAcademicLevel(data.academicLevel) &&
+        isValidHallNumber(data.hallId) &&
+        isValidString(data.hallName, 1, 100) &&
+        isValidOptionalString(data, 'roomNumber', 0, 50) &&
+        (!('dateOfBirth' in data) || isValidDateOnlyString(data.dateOfBirth)) &&
+        isValidOptionalString(data, 'howHeard', 0, 120) &&
+        isValidOptionalString(data, 'prayerRequest', 0, 1000) &&
+        data.followUpStatus in ['new', 'contacted', 'integrated'] &&
+        isValidHallNumber(data.assignedHallId) &&
+        data.welcomeSmsSent is bool &&
+        data.welcomeSmsStatus in ['pending', 'sent', 'failed', 'disabled'] &&
+        isValidNullableId(data, 'convertedMemberId', 128) &&
+        data.visitDate is timestamp &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidFirstTimerCreateState(data) {
+      return data.followUpStatus == 'new' &&
+        data.welcomeSmsSent == false &&
+        data.welcomeSmsStatus == 'pending' &&
+        (!('convertedMemberId' in data) || data.convertedMemberId == null) &&
+        data.assignedHallId == data.hallId;
+    }
+
+    function isValidEventType(eventType) {
+      return eventType in [
+        'sunday_service',
+        'bible_study',
+        'prayer_meeting',
+        'special_program'
+      ];
+    }
+
+    function isValidEvent(data) {
+      return hasOnlyAllowedFields([
+          'title', 'eventType', 'venue', 'description', 'semester', 'eventDate',
+          'autoCloseAt', 'qrToken', 'status', 'attendanceCount', 'createdByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'title', 'eventType', 'venue', 'semester', 'eventDate',
+          'qrToken', 'status', 'attendanceCount', 'createdByUid', 'createdAt'
+        ]) &&
+        isValidString(data.title, 1, 150) &&
+        isValidEventType(data.eventType) &&
+        isValidString(data.venue, 1, 150) &&
+        isValidOptionalString(data, 'description', 0, 500) &&
+        isValidString(data.semester, 1, 100) &&
+        data.eventDate is timestamp &&
+        (!('autoCloseAt' in data) || data.autoCloseAt == null || data.autoCloseAt is timestamp) &&
+        isValidString(data.qrToken, 8, 64) &&
+        data.status in ['active', 'closed'] &&
+        isValidNonNegativeInt(data.attendanceCount, 100000) &&
+        isValidString(data.createdByUid, 1, 128) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidPublicEvent(data) {
+      return hasOnlyAllowedFields([
+          'title', 'eventType', 'venue', 'eventDate', 'autoCloseAt', 'status'
+        ]) &&
+        hasRequiredFields([
+          'title', 'eventType', 'venue', 'eventDate', 'status'
+        ]) &&
+        isValidString(data.title, 1, 150) &&
+        isValidEventType(data.eventType) &&
+        isValidString(data.venue, 1, 150) &&
+        data.eventDate is timestamp &&
+        (!('autoCloseAt' in data) || data.autoCloseAt == null || data.autoCloseAt is timestamp) &&
+        data.status in ['active', 'closed'];
+    }
+
+    function isValidAttendanceRecord(data, eventId, memberId) {
+      return hasOnlyAllowedFields([
+          'eventId', 'memberId', 'memberName', 'memberPhone', 'hallId',
+          'academicLevel', 'method', 'status', 'confirmationStatus',
+          'confirmedByUid', 'confirmedAt', 'checkedInAt', 'syncedAt',
+          'clientMutationId', 'recordedByUid'
+        ]) &&
+        hasRequiredFields([
+          'eventId', 'memberId', 'memberName', 'memberPhone', 'hallId',
+          'academicLevel', 'method', 'status', 'checkedInAt', 'recordedByUid'
+        ]) &&
+        data.eventId == eventId &&
+        data.memberId == memberId &&
+        isValidString(data.memberName, 1, 120) &&
+        isValidString(data.memberPhone, 6, 25) &&
+        isValidHallNumber(data.hallId) &&
+        isValidAcademicLevel(data.academicLevel) &&
+        data.method in ['qr_scan', 'manual', 'offline_sync'] &&
+        data.status in ['present', 'late'] &&
+        (!('confirmationStatus' in data) || data.confirmationStatus in ['pending', 'confirmed']) &&
+        isValidNullableId(data, 'confirmedByUid', 128) &&
+        (!('confirmedAt' in data) || data.confirmedAt == null || data.confirmedAt is timestamp) &&
+        data.checkedInAt is timestamp &&
+        (!('syncedAt' in data) || data.syncedAt is timestamp) &&
+        isValidNullableId(data, 'clientMutationId', 128) &&
+        isValidString(data.recordedByUid, 1, 128);
+    }
+
+    function isValidFinanceTransaction(data) {
+      return hasOnlyAllowedFields([
+          'type', 'category', 'amount', 'currency', 'semester', 'transactionDate',
+          'paymentMethod', 'referenceNumber', 'memberId', 'memberName',
+          'hallId', 'eventId', 'pledgeId', 'notes', 'recordedByUid',
+          'recordedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'category', 'amount', 'currency', 'semester', 'transactionDate',
+          'paymentMethod', 'recordedByUid', 'recordedByName', 'createdAt'
+        ]) &&
+        (!('type' in data) || data.type in ['income', 'expense']) &&
+        data.category in [
+          'General Offering', 'Tithes', 'Welfare Dues', 'Pledges',
+          'Special Donation', 'Other Income', 'Honorarium / Guest Speaker',
+          'Logistics & Transportation', 'Refreshments & Food',
+          'Welfare Support / Benevolence', 'Sound & Media Equipment',
+          'Hall Rental & Venues', 'Stationery & Printing',
+          'Other Expense', 'Expenses'
+        ] &&
+        isPositiveNumber(data.amount, 10000000) &&
+        isValidString(data.currency, 1, 10) &&
+        isValidString(data.semester, 1, 100) &&
+        data.transactionDate is timestamp &&
+        data.paymentMethod in ['Cash', 'Mobile Money', 'Bank Transfer', 'Card'] &&
+        isValidOptionalString(data, 'referenceNumber', 0, 100) &&
+        isValidNullableId(data, 'memberId', 128) &&
+        isValidOptionalString(data, 'memberName', 0, 120) &&
+        (!('hallId' in data) || data.hallId == null || isValidHallNumber(data.hallId)) &&
+        isValidNullableId(data, 'eventId', 128) &&
+        isValidNullableId(data, 'pledgeId', 128) &&
+        isValidOptionalString(data, 'notes', 0, 500) &&
+        isValidString(data.recordedByUid, 1, 128) &&
+        isValidString(data.recordedByName, 1, 120) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidPledge(data) {
+      return hasOnlyAllowedFields([
+          'pledgerName', 'pledgerPhone', 'memberId', 'semester',
+          'amountPledged', 'amountPaid', 'status', 'dueDate', 'notes',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'pledgerName', 'semester', 'amountPledged', 'amountPaid',
+          'status', 'createdAt'
+        ]) &&
+        isValidString(data.pledgerName, 1, 120) &&
+        isValidOptionalString(data, 'pledgerPhone', 0, 25) &&
+        isValidNullableId(data, 'memberId', 128) &&
+        isValidString(data.semester, 1, 100) &&
+        isPositiveNumber(data.amountPledged, 10000000) &&
+        isNonNegativeNumber(data.amountPaid, 10000000) &&
+        data.status in ['pending', 'partial', 'fulfilled'] &&
+        (!('dueDate' in data) || isValidDateOnlyString(data.dueDate)) &&
+        isValidOptionalString(data, 'notes', 0, 500) &&
+        isValidOptionalString(data, 'createdByUid', 1, 128) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidSmsCampaign(data) {
+      return hasOnlyAllowedFields([
+          'title', 'messageBody', 'triggerType', 'targetFilter', 'provider',
+          'totalRecipients', 'successCount', 'failedCount', 'sentByUid', 'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'title', 'messageBody', 'triggerType', 'provider',
+          'totalRecipients', 'successCount', 'failedCount', 'createdAt'
+        ]) &&
+        isValidString(data.title, 1, 200) &&
+        isValidString(data.messageBody, 1, 1600) &&
+        data.triggerType in ['manual_broadcast', 'welcome_automation', 'birthday_cron', 'birthday_wish'] &&
+        (!('targetFilter' in data) || (
+          data.targetFilter is map &&
+          data.targetFilter.keys().hasOnly([
+            'targetMode', 'hallIds', 'hallId', 'eventId', 'birthMonth', 'birthDay'
+          ]) &&
+          (!('targetMode' in data.targetFilter) ||
+            data.targetFilter.targetMode in ['all', 'by_hall', 'absentees', 'birthdays']) &&
+          (!('hallIds' in data.targetFilter) ||
+            (data.targetFilter.hallIds is list && data.targetFilter.hallIds.size() <= 8)) &&
+          (!('hallId' in data.targetFilter) || isValidHallNumber(data.targetFilter.hallId)) &&
+          (!('eventId' in data.targetFilter) || data.targetFilter.eventId == null ||
+            isValidString(data.targetFilter.eventId, 1, 128)) &&
+          (!('birthMonth' in data.targetFilter) ||
+            (data.targetFilter.birthMonth is int && data.targetFilter.birthMonth >= 1 && data.targetFilter.birthMonth <= 12)) &&
+          (!('birthDay' in data.targetFilter) ||
+            (data.targetFilter.birthDay is int && data.targetFilter.birthDay >= 1 && data.targetFilter.birthDay <= 31))
+        )) &&
+        data.provider in ['arkesel', 'hubtel', 'twilio'] &&
+        isValidNonNegativeInt(data.totalRecipients, 100000) &&
+        isValidNonNegativeInt(data.successCount, 100000) &&
+        isValidNonNegativeInt(data.failedCount, 100000) &&
+        isValidNullableId(data, 'sentByUid', 128) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSmsLog(data) {
+      return hasOnlyAllowedFields([
+          'campaignId', 'memberId', 'firstTimerId', 'recipientName', 'recipientPhone',
+          'messageBody', 'triggerType', 'status', 'providerMessageId',
+          'errorMessage', 'birthdayYear', 'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'campaignId', 'recipientName', 'recipientPhone', 'messageBody',
+          'triggerType', 'status', 'createdAt'
+        ]) &&
+        isValidString(data.campaignId, 1, 128) &&
+        isValidNullableId(data, 'memberId', 128) &&
+        isValidNullableId(data, 'firstTimerId', 128) &&
+        isValidString(data.recipientName, 1, 120) &&
+        isValidString(data.recipientPhone, 6, 25) &&
+        isValidString(data.messageBody, 1, 1600) &&
+        data.triggerType in ['manual_broadcast', 'welcome_automation', 'birthday_cron', 'birthday_wish'] &&
+        data.status in ['sent', 'failed'] &&
+        isValidNullableId(data, 'providerMessageId', 128) &&
+        (!('errorMessage' in data) || data.errorMessage == null ||
+          isValidString(data.errorMessage, 0, 500)) &&
+        (!('birthdayYear' in data) || data.birthdayYear == null ||
+          (data.birthdayYear is int && data.birthdayYear >= 2000 && data.birthdayYear <= 2100)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPromotionLog(data) {
+      return hasOnlyAllowedFields([
+          'academicYear', 'graduationYear', 'promotedCount', 'graduatedCount',
+          'executedByUid', 'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'academicYear', 'graduationYear', 'promotedCount', 'graduatedCount',
+          'executedByUid', 'createdAt'
+        ]) &&
+        isValidString(data.academicYear, 1, 100) &&
+        data.graduationYear is int &&
+        data.graduationYear >= 2000 &&
+        data.graduationYear <= 2100 &&
+        isValidNonNegativeInt(data.promotedCount, 100000) &&
+        isValidNonNegativeInt(data.graduatedCount, 100000) &&
+        isValidString(data.executedByUid, 1, 128) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return hasOnlyAllowedFields([
+          'actorUid', 'action', 'targetUid', 'details', 'createdAt'
+        ]) &&
+        hasRequiredFields(['actorUid', 'action', 'createdAt']) &&
+        isValidString(data.actorUid, 1, 128) &&
+        isValidString(data.action, 1, 100) &&
+        isValidNullableId(data, 'targetUid', 128) &&
+        (!('details' in data) || (data.details is map && data.details.keys().size() <= 15)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGeneralSettings(data) {
+      return hasOnlyAllowedFields([
+          'fellowshipName', 'shortName', 'currency', 'currentSemester',
+          'autoPromoteEnabled', 'autoPromoteMonth', 'autoPromoteDay', 'lastAutoPromotedYear',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'fellowshipName', 'shortName', 'currency', 'currentSemester'
+        ]) &&
+        isValidString(data.fellowshipName, 1, 150) &&
+        isValidString(data.shortName, 1, 30) &&
+        isValidString(data.currency, 1, 10) &&
+        isValidString(data.currentSemester, 1, 100) &&
+        (!('autoPromoteEnabled' in data) || data.autoPromoteEnabled is bool) &&
+        (!('autoPromoteMonth' in data) ||
+          (data.autoPromoteMonth is int && data.autoPromoteMonth >= 1 && data.autoPromoteMonth <= 12)) &&
+        (!('autoPromoteDay' in data) ||
+          (data.autoPromoteDay is int && data.autoPromoteDay >= 1 && data.autoPromoteDay <= 31)) &&
+        (!('lastAutoPromotedYear' in data) || data.lastAutoPromotedYear == null ||
+          (data.lastAutoPromotedYear is int && data.lastAutoPromotedYear >= 2000 && data.lastAutoPromotedYear <= 2100)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidSmsConfig(data) {
+      return hasOnlyAllowedFields([
+          'activeProvider', 'senderId', 'welcomeSmsEnabled', 'welcomeSmsTemplate',
+          'birthdaySmsEnabled', 'birthdaySmsTemplate', 'hasArkeselKey', 'arkeselKeyHint',
+          'hasHubtelKeys', 'hubtelClientHint', 'hasTwilioKeys', 'twilioSidHint',
+          'twilioFromNumber', 'updatedByUid', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'activeProvider', 'senderId', 'welcomeSmsEnabled', 'welcomeSmsTemplate',
+          'birthdaySmsEnabled', 'birthdaySmsTemplate'
+        ]) &&
+        data.activeProvider in ['arkesel', 'hubtel', 'twilio'] &&
+        isValidString(data.senderId, 1, 11) &&
+        data.welcomeSmsEnabled is bool &&
+        isValidString(data.welcomeSmsTemplate, 0, 640) &&
+        data.birthdaySmsEnabled is bool &&
+        isValidString(data.birthdaySmsTemplate, 0, 640) &&
+        (!('hasArkeselKey' in data) || data.hasArkeselKey is bool) &&
+        isValidOptionalString(data, 'arkeselKeyHint', 0, 50) &&
+        (!('hasHubtelKeys' in data) || data.hasHubtelKeys is bool) &&
+        isValidOptionalString(data, 'hubtelClientHint', 0, 50) &&
+        (!('hasTwilioKeys' in data) || data.hasTwilioKeys is bool) &&
+        isValidOptionalString(data, 'twilioSidHint', 0, 50) &&
+        isValidOptionalString(data, 'twilioFromNumber', 0, 30) &&
+        isValidOptionalString(data, 'updatedByUid', 1, 128) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidSystemCounter(data) {
+      return hasOnlyAllowedFields(['currentSequence', 'updatedAt', 'lastAssignedId']) &&
+        hasRequiredFields(['currentSequence']) &&
+        data.currentSequence is int &&
+        data.currentSequence >= 0 &&
+        (!('lastAssignedId' in data) || isValidString(data.lastAssignedId, 1, 100)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidDevotion(data) {
+      return hasOnlyAllowedFields([
+          'title', 'type', 'scripture', 'scriptureQuote', 'content', 'prayerPoint',
+          'author', 'publishDate', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'title', 'type', 'content', 'author', 'status', 'createdAt'
+        ]) &&
+        isValidString(data.title, 1, 200) &&
+        data.type in ['devotion', 'motivation'] &&
+        isValidOptionalString(data, 'scripture', 0, 200) &&
+        isValidOptionalString(data, 'scriptureQuote', 0, 2000) &&
+        isValidString(data.content, 1, 5000) &&
+        isValidOptionalString(data, 'prayerPoint', 0, 1000) &&
+        isValidString(data.author, 1, 120) &&
+        (!('publishDate' in data) || isValidDateOnlyString(data.publishDate)) &&
+        data.status in ['draft', 'published'] &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. Halls Directory (non-PII hall names 1..8 for public dropdowns)
+    match /halls/{hallId} {
+      allow read: if true;
+      allow create: if (isSuperAdmin() || (isAuthenticated() && isEmailVerified() && bootstrapNotDone())) &&
+        isValidHall(request.resource.data, hallId);
+      allow update: if isSuperAdmin() &&
+        isValidHall(request.resource.data, hallId) &&
+        areImmutableFieldsUnchanged(['hallNumber']);
+      allow delete: if false;
+    }
+
+    // 2. Staff Users (Firestore-backed RBAC; bootstrapped once, provisioned by Super Admin, or invited by Super Admin; self-profile edit by owner)
+    match /staffUsers/{uid} {
+      allow read: if isOwner(uid) || isSuperAdmin();
+
+      allow create: if isValidStaffUser(request.resource.data, uid) && (
+        isSuperAdmin() ||
+        (isOwner(uid) &&
+          isEmailVerified() &&
+          bootstrapNotDone() &&
+          request.resource.data.role == 'super_admin' &&
+          request.resource.data.hallId == null &&
+          request.resource.data.isActive == true) ||
+        (isOwner(uid) &&
+          isEmailVerified() &&
+          emailLower() != '' &&
+          exists(/databases/$(database)/documents/staffInvites/$(emailLower())) &&
+          request.resource.data.role == get(/databases/$(database)/documents/staffInvites/$(emailLower())).data.role &&
+          request.resource.data.hallId == get(/databases/$(database)/documents/staffInvites/$(emailLower())).data.hallId &&
+          request.resource.data.isActive == get(/databases/$(database)/documents/staffInvites/$(emailLower())).data.isActive)
+      );
+
+      allow update: if isValidStaffUser(request.resource.data, uid) && (
+        (isSuperAdmin() && areImmutableFieldsUnchanged(['uid', 'createdAt'])) ||
+        (isOwner(uid) &&
+          areImmutableFieldsUnchanged(['role', 'hallId', 'isActive', 'email', 'createdAt']) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'updatedAt']))
+      );
+
+      allow delete: if isSuperAdmin() && uid != request.auth.uid;
+    }
+
+    // 3. Staff Invites (Super Admin invites verified emails to claim a specific staff role)
+    match /staffInvites/{inviteEmail} {
+      allow get: if isSuperAdmin() ||
+        (isAuthenticated() && isEmailVerified() && emailLower() == inviteEmail);
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() &&
+        isValidStaffInvite(request.resource.data, inviteEmail);
+      allow delete: if isSuperAdmin() ||
+        (isAuthenticated() && isEmailVerified() && emailLower() == inviteEmail);
+    }
+
+    // 4. Fellowship Members
+    //    - super_admin, secretary & organizing_team: full read/create/update across all 8 halls
+    //    - hall_executive: strictly scoped to their assigned hall (cannot reassign hallId)
+    //    - authenticated self-registration: create only with joinedVia == 'self_register' and status == 'active'; read own document by memberId == auth.uid
+    //    - authenticated members: self-service update of own profile fields
+    //    - super_admin delete allowed for client batch migration of Level 400 to alumni
+    match /members/{memberId} {
+      allow read: if isSuperAdmin() ||
+        isSecretary() ||
+        isOrganizingTeam() ||
+        (isHallExecutive() && resource.data.hallId == myHallId()) ||
+        (isAuthenticated() && memberId == request.auth.uid);
+
+      allow create: if isValidMember(request.resource.data) && (
+        isSuperAdmin() ||
+        isSecretary() ||
+        isOrganizingTeam() ||
+        (isHallExecutive() && request.resource.data.hallId == myHallId()) ||
+        (isAuthenticated() &&
+          request.resource.data.joinedVia == 'self_register' &&
+          request.resource.data.status == 'active')
+      );
+
+      allow update: if isValidMember(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'joinedVia']) &&
+        (!('membershipId' in resource.data) || request.resource.data.membershipId == resource.data.membershipId) && (
+          isSuperAdmin() ||
+          isSecretary() ||
+          isOrganizingTeam() ||
+          (isHallExecutive() &&
+            resource.data.hallId == myHallId() &&
+            areImmutableFieldsUnchanged(['hallId'])) ||
+          (request.auth != null &&
+            memberId == request.auth.uid &&
+            areImmutableFieldsUnchanged(['createdAt', 'joinedVia', 'status']) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'fullName', 'phone', 'email', 'academicLevel', 'hallId', 'hallName',
+              'roomNumber', 'gender', 'programOfStudy', 'dateOfBirth',
+              'birthMonth', 'birthDay', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // 5. Privacy-Safe Member Index (single-doc get lookup for QR check-in & duplicate phone check, NO list)
+    match /memberIndex/{lookupKey} {
+      allow get: if true;
+      allow list: if false;
+
+      allow create: if (isActiveStaff() || isAuthenticated()) &&
+        isValidMemberIndex(request.resource.data) &&
+        request.resource.data.status == 'active';
+
+      allow update: if isValidMemberIndex(request.resource.data) && (
+        isSuperAdmin() ||
+        isSecretary() ||
+        isOrganizingTeam() ||
+        isHallExecutive() ||
+        (isAuthenticated() && request.resource.data.memberId == request.auth.uid)
+      );
+
+      allow delete: if isSuperAdmin() ||
+        isSecretary() ||
+        isOrganizingTeam() ||
+        isHallExecutive() ||
+        (isAuthenticated() && resource.data.memberId == request.auth.uid);
+    }
+
+    // 6. Alumni Archive (graduated Level 400 members migrated by Super Admin / Secretary;
+    //    super_admin delete allowed for reverse level progression back into active members)
+    match /alumni/{alumniId} {
+      allow read: if isSuperAdmin() ||
+        isSecretary() ||
+        isOrganizingTeam() ||
+        (isHallExecutive() && resource.data.hallId == myHallId());
+      allow create, update: if (isSuperAdmin() || isSecretary()) && isValidAlumni(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    // 7. First-Timers ("I'm New" Digital Slip)
+    //    - Authenticated create ONLY with locked initial workflow state & zero public read/list/delete
+    //    - super_admin, secretary & organizing_team: read & update all slips
+    //    - hall_executive: strictly scoped read & update within their assigned hall
+    match /firstTimers/{slipId} {
+      allow read: if isSuperAdmin() ||
+        isSecretary() ||
+        isOrganizingTeam() ||
+        (isHallExecutive() && resource.data.hallId == myHallId());
+
+      allow create: if isAuthenticated() &&
+        isValidFirstTimer(request.resource.data) &&
+        isValidFirstTimerCreateState(request.resource.data);
+
+      allow update: if isValidFirstTimer(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'createdAt', 'visitDate', 'welcomeSmsSent', 'welcomeSmsStatus'
+        ]) &&
+        (!('convertedMemberId' in resource.data) ||
+          resource.data.convertedMemberId == null ||
+          request.resource.data.convertedMemberId == resource.data.convertedMemberId) && (
+          isSuperAdmin() ||
+          isSecretary() ||
+          isOrganizingTeam() ||
+          (isHallExecutive() &&
+            resource.data.hallId == myHallId() &&
+            areImmutableFieldsUnchanged(['hallId', 'assignedHallId']))
+        );
+
+      allow delete: if false;
+    }
+
+    // 8. Fellowship Events & Attendance Subcollection
+    match /events/{eventId} {
+      allow get: if isAuthenticated();
+      allow list: if isActiveStaff() || isEmailVerified();
+
+      allow create: if (
+        (isSuperAdmin() || isSecretary() || isOrganizingTeam()) &&
+        isValidEvent(request.resource.data) &&
+        request.resource.data.status == 'active' &&
+        request.resource.data.attendanceCount == 0 &&
+        request.resource.data.createdByUid == request.auth.uid
+      ) || (
+        isAuthenticated() &&
+        isEmailVerified() &&
+        bootstrapNotDone() &&
+        isValidEvent(request.resource.data) &&
+        request.resource.data.attendanceCount == 0
+      );
+
+      allow update: if isValidEvent(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdByUid', 'createdAt', 'qrToken']) && (
+          isSuperAdmin() ||
+          isSecretary() ||
+          isOrganizingTeam() ||
+          (isHallExecutive() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'attendanceCount', 'updatedAt'
+            ]) &&
+            math.abs(request.resource.data.attendanceCount - resource.data.attendanceCount) == 1) ||
+          ((isActiveStaff() || isEmailVerified()) &&
+            resource.data.status == 'active' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'attendanceCount', 'updatedAt'
+            ]) &&
+            request.resource.data.attendanceCount == resource.data.attendanceCount + 1)
+        );
+
+      allow delete: if isSuperAdmin() || isSecretary() || isOrganizingTeam();
+
+      match /attendance/{memberId} {
+        allow get: if isAuthenticated();
+        allow list: if isSuperAdmin() ||
+          isSecretary() ||
+          isOrganizingTeam() ||
+          (isHallExecutive() && resource.data.hallId == myHallId());
+
+        allow create: if isValidAttendanceRecord(request.resource.data, eventId, memberId) &&
+          request.resource.data.recordedByUid == request.auth.uid &&
+          exists(/databases/$(database)/documents/events/$(eventId)) && (
+            (request.resource.data.method in ['manual', 'offline_sync'] && (
+              isSuperAdmin() ||
+              isSecretary() ||
+              isOrganizingTeam() ||
+              (isHallExecutive() && request.resource.data.hallId == myHallId())
+            )) ||
+            (request.resource.data.method == 'qr_scan' &&
+              (isActiveStaff() || isEmailVerified()) &&
+              get(/databases/$(database)/documents/events/$(eventId)).data.status == 'active' &&
+              (!('confirmationStatus' in request.resource.data) || request.resource.data.confirmationStatus == 'pending') &&
+              (!('confirmedByUid' in request.resource.data) || request.resource.data.confirmedByUid == null) &&
+              (!('confirmedAt' in request.resource.data) || request.resource.data.confirmedAt == null))
+          );
+
+        allow update: if isValidAttendanceRecord(request.resource.data, eventId, memberId) &&
+          (isSuperAdmin() ||
+            isSecretary() ||
+            isOrganizingTeam() ||
+            (isHallExecutive() && resource.data.hallId == myHallId())) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'confirmationStatus', 'confirmedByUid', 'confirmedAt'
+          ]) &&
+          request.resource.data.confirmationStatus == 'confirmed' &&
+          request.resource.data.confirmedByUid == request.auth.uid &&
+          request.resource.data.confirmedAt is timestamp;
+
+        allow delete: if isSuperAdmin() ||
+          isSecretary() ||
+          isOrganizingTeam() ||
+          (isHallExecutive() && resource.data.hallId == myHallId());
+      }
+    }
+
+    // 9. Public Event Metadata (non-PII, excludes qrToken & attendanceCount)
+    match /eventsPublic/{eventId} {
+      allow read: if true;
+      allow create, update: if (
+        isSuperAdmin() ||
+        isSecretary() ||
+        isOrganizingTeam() ||
+        (isAuthenticated() && isEmailVerified() && bootstrapNotDone())
+      ) && isValidPublicEvent(request.resource.data);
+      allow delete: if isSuperAdmin() || isSecretary() || isOrganizingTeam();
+    }
+
+    // 10. Finance Ledger & Pledges (super_admin & financial_secretary exclusive for writes; secretary read)
+    match /financeTransactions/{txId} {
+      allow read: if isSuperAdmin() || isFinancialSecretary() || isSecretary();
+
+      allow create: if (isSuperAdmin() || isFinancialSecretary()) &&
+        isValidFinanceTransaction(request.resource.data) &&
+        request.resource.data.recordedByUid == request.auth.uid;
+
+      allow update: if (isSuperAdmin() || isFinancialSecretary()) &&
+        isValidFinanceTransaction(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'recordedByUid']);
+
+      allow delete: if isSuperAdmin() || isFinancialSecretary();
+    }
+
+    match /pledges/{pledgeId} {
+      allow read: if isSuperAdmin() || isFinancialSecretary() || isSecretary();
+
+      allow create: if (isSuperAdmin() || isFinancialSecretary()) &&
+        isValidPledge(request.resource.data) &&
+        request.resource.data.amountPaid == 0 &&
+        request.resource.data.status == 'pending' &&
+        'createdByUid' in request.resource.data &&
+        request.resource.data.createdByUid == request.auth.uid;
+
+      allow update: if (isSuperAdmin() || isFinancialSecretary()) &&
+        isValidPledge(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'createdByUid']);
+
+      allow delete: if isSuperAdmin() || isFinancialSecretary();
+    }
+
+    // 11. Bulk SMS Campaigns & Logs (super_admin & secretary read & create; immutable once written)
+    match /smsCampaigns/{campaignId} {
+      allow read: if isSuperAdmin() || isSecretary();
+      allow create: if (isSuperAdmin() || isSecretary()) && isValidSmsCampaign(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /smsLogs/{logId} {
+      allow read: if isSuperAdmin() || isSecretary();
+      allow create: if (isSuperAdmin() || isSecretary()) && isValidSmsLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // 12. System Settings
+    match /settings/bootstrap {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+        isEmailVerified() &&
+        bootstrapNotDone() &&
+        hasOnlyAllowedFields(['initialized', 'initializedByUid', 'initializedAt']) &&
+        hasRequiredFields(['initialized', 'initializedByUid', 'initializedAt']) &&
+        request.resource.data.initialized == true &&
+        request.resource.data.initializedByUid == request.auth.uid &&
+        request.resource.data.initializedAt is timestamp;
+      allow update, delete: if false;
+    }
+
+    match /settings/general {
+      allow read: if isAuthenticated();
+      allow create, update: if (
+        isSuperAdmin() ||
+        (isAuthenticated() && isEmailVerified() && bootstrapNotDone())
+      ) && isValidGeneralSettings(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /settings/smsConfig {
+      allow read: if isSuperAdmin();
+      allow create, update: if (
+        isSuperAdmin() ||
+        (isAuthenticated() && isEmailVerified() && bootstrapNotDone())
+      ) && isValidSmsConfig(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /settings/smsSecrets {
+      allow read, write: if false;
+    }
+
+    // 13. Promotion & Audit Logs (super_admin & secretary read & create; immutable once written)
+    match /promotionLogs/{logId} {
+      allow read: if isSuperAdmin() || isSecretary();
+      allow create: if (isSuperAdmin() || isSecretary()) && isValidPromotionLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isSuperAdmin() || isSecretary();
+      allow create: if (isSuperAdmin() || isSecretary()) && isValidAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // 14. System Counters (sequential counters like membershipId generator)
+    match /systemCounters/{counterId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated() && isValidSystemCounter(request.resource.data);
+      allow delete: if false;
+    }
+
+    // 15. Daily Devotions & Motivations (published posts publicly readable; drafts & writes restricted to super_admin & organizer)
+    match /devotions/{devotionId} {
+      allow read: if resource.data.status == 'published' || isSuperAdmin() || isOrganizer();
+      allow create: if (isSuperAdmin() || isOrganizer()) && isValidDevotion(request.resource.data);
+      allow update: if (isSuperAdmin() || isOrganizer()) &&
+        isValidDevotion(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if isSuperAdmin() || isOrganizer();
+    }
+  }
+}
